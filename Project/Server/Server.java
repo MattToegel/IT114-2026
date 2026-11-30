@@ -323,13 +323,13 @@ public enum Server {
 
     /** Validate the optional port argument and start the server. */
     public static void main(String[] args) {
-        int port = 3000;
+        int port = Constants.DEFAULT_PORT;
         try {
             if (args.length > 0) {
                 port = Integer.parseInt(args[0]);
             }
-            if (port < 1 || port > 65535) {
-                LoggerUtil.INSTANCE.info("Port must be between 1 and 65535");
+            if (port < Constants.MIN_PORT || port > Constants.MAX_PORT) {
+                LoggerUtil.INSTANCE.info("Port must be between " + Constants.MIN_PORT + " and " + Constants.MAX_PORT);
                 return;
             }
         } catch (NumberFormatException e) {

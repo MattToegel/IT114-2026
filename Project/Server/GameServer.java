@@ -222,7 +222,6 @@ final class GameServer {
         roundNumber = 0;
         for (User player : players.values()) {
             player.setPoints(0);
-            Server.INSTANCE.sendGameAction(recipient -> recipient.sendPoints(player.getClientId(), player.getPoints()));
             player.setHand(List.of());
         }
         try {
@@ -266,22 +265,26 @@ final class GameServer {
         }
     }
 
-    /** Sync authoritative public phase, scores, board, and turn to one newcomer.
+    /** Send game state that the joining client did not get in the public roster.
      * @param recipientId the joining connection
      */
     void syncTo(long recipientId) {
         Server.INSTANCE.sendTo(recipientId, recipient -> recipient.sendGamePhase(phase));
-        Server.INSTANCE.sendTo(recipientId, recipient -> recipient.sendTimerSync(remainingMillis()));
+        if (phase == Phase.INACTIVE) {
+            return;
+        }
         if (roundNumber > 0) {
             Server.INSTANCE.sendTo(recipientId, recipient -> recipient.sendRound(roundNumber));
+            // A round message clears acted flags, so restore the actions already taken.
+            for (User player : players.values()) {
+                if (player.isSubmitted()) {
+                    Server.INSTANCE.sendTo(recipientId, recipient -> recipient.sendTurnStatus(player.getClientId(), true));
+                }
+            }
         }
-        Server.INSTANCE.sendTo(recipientId, recipient -> recipient.sendCurrentTurn(currentTurnPlayerId));
-        for (Map.Entry<Long, User> entry : players.entrySet()) {
-            long id = entry.getKey();
-            User player = entry.getValue();
-            Server.INSTANCE.sendTo(recipientId, recipient -> recipient.sendReadyStatus(id, true));
-            Server.INSTANCE.sendTo(recipientId, recipient -> recipient.sendTurnStatus(id, player.isSubmitted()));
-            Server.INSTANCE.sendTo(recipientId, recipient -> recipient.sendPoints(id, player.getPoints()));
+        int remaining = remainingMillis();
+        if (remaining > 0) {
+            Server.INSTANCE.sendTo(recipientId, recipient -> recipient.sendTimerSync(remaining));
         }
         if (grid != null) {
             Server.INSTANCE.sendTo(recipientId, recipient -> recipient.sendGridSeed(grid.getWidth(), grid.getHeight(), gridSeed));
@@ -310,10 +313,7 @@ final class GameServer {
     /** Open a round in which each participant can make one grid action. */
     private void onRoundStart() {
         roundNumber++;
-        for (Map.Entry<Long, User> entry : players.entrySet()) {
-            entry.getValue().setSubmitted(false);
-            Server.INSTANCE.sendGameAction(recipient -> recipient.sendTurnStatus(entry.getKey(), false));
-        }
+        players.values().forEach(player -> player.setSubmitted(false));
         phase = Phase.IN_PROGRESS;
         Server.INSTANCE.sendGameAction(recipient -> recipient.sendGamePhase(phase));
         Server.INSTANCE.sendGameAction(recipient -> recipient.sendRound(roundNumber));
@@ -382,7 +382,7 @@ final class GameServer {
         }
         cancelDeadline();
         currentTurnPlayerId = Constants.DEFAULT_CLIENT_ID;
-        Server.INSTANCE.sendGameAction(recipient -> recipient.sendCurrentTurn(0));
+        players.values().forEach(player -> player.setMyTurn(false));
         phase = Phase.EVALUATION;
         Server.INSTANCE.sendGameAction(recipient -> recipient.sendGamePhase(phase));
         Server.INSTANCE.sendGameAction(recipient -> recipient.sendMessage(Constants.DEFAULT_CLIENT_ID,
@@ -420,25 +420,14 @@ final class GameServer {
             player.setMyTurn(false);
             player.setSubmitted(false);
             player.setPoints(0);
-            long id = player.getClientId();
             player.setHand(List.of());
-            Server.INSTANCE.sendTo(id, recipient -> recipient.sendCardHand(player.getHand()));
-            Server.INSTANCE.sendGameAction(recipient -> recipient.sendCardCount(id, 0));
-            Server.INSTANCE.sendGameAction(recipient -> recipient.sendReadyStatus(id, false));
-            Server.INSTANCE.sendGameAction(recipient -> recipient.sendTurnStatus(id, false));
-            Server.INSTANCE.sendGameAction(recipient -> recipient.sendPoints(id, 0));
         }
         players.clear();
         roundNumber = 0;
         grid = null;
         gridSeed = 0;
-        deadlineAtMillis = 0;
-        Server.INSTANCE.sendGameAction(recipient -> recipient.sendTimerSync(0));
         deck = null;
-        Server.INSTANCE.sendGameAction(recipient -> recipient.sendCardCatalog(List.of()));
-        Server.INSTANCE.sendGameAction(recipient -> recipient.sendGridSeed(0, 0, 0));
         currentTurnPlayerId = Constants.DEFAULT_CLIENT_ID;
-        Server.INSTANCE.sendGameAction(recipient -> recipient.sendCurrentTurn(0));
         phase = Phase.INACTIVE;
         Server.INSTANCE.sendGameAction(recipient -> recipient.sendGamePhase(phase));
         Server.INSTANCE.sendGameAction(recipient -> recipient.sendMessage(Constants.DEFAULT_CLIENT_ID, message));
