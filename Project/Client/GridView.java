@@ -12,6 +12,9 @@ import javax.swing.JPanel;
 
 /** Paint the accepted board and report clicks without applying game rules. */
 public final class GridView extends JPanel {
+    private static final int BOARD_SIZE_PX = 360;
+    private static final Color ODD_CELL_COLOR = new Color(255, 235, 170);
+
     private List<List<Integer>> cells = List.of();
     private final BiConsumer<Integer, Integer> onCellSelected;
 
@@ -21,7 +24,7 @@ public final class GridView extends JPanel {
      */
     public GridView(BiConsumer<Integer, Integer> onCellSelected) {
         this.onCellSelected = onCellSelected;
-        setPreferredSize(new Dimension(360, 360));
+        setPreferredSize(new Dimension(BOARD_SIZE_PX, BOARD_SIZE_PX));
         setBackground(Color.WHITE);
         addMouseListener(new MouseAdapter() {
             /** Forward a permitted cell click to the existing UI action path. */
@@ -91,7 +94,7 @@ public final class GridView extends JPanel {
                 int value = cells.get(y).get(x);
                 int left = x * cellWidth;
                 int top = y * cellHeight;
-                g.setColor(value % 2 != 0 ? new Color(255, 235, 170) : Color.WHITE);
+                g.setColor(value % 2 != 0 ? ODD_CELL_COLOR : Color.WHITE);
                 g.fillRect(left, top, cellWidth, cellHeight);
                 g.setColor(Color.DARK_GRAY);
                 g.drawRect(left, top, cellWidth - 1, cellHeight - 1);

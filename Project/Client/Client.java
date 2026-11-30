@@ -1,6 +1,12 @@
 package Project.Client;
 
-import Project.Client.ClientSnapshot.Player;
+import Project.Client.Interfaces.IClientEvents;
+import Project.Client.Interfaces.IConnectionEvents;
+import Project.Client.Interfaces.IMessageEvents;
+import Project.Client.Interfaces.IPlayerEvents;
+import Project.Client.Interfaces.IGameFlowEvents;
+import Project.Client.Interfaces.IGameBoardEvents;
+import Project.Client.Interfaces.IGameTimerEvents;
 import Project.Common.*;
 
 import java.io.IOException;
@@ -52,15 +58,12 @@ public enum Client {
 
     private final ConcurrentHashMap<Long, User> knownUsers = new ConcurrentHashMap<>();
 
-    private String phase = "INACTIVE";
 
-    private int round;
 
-    private long currentTurnId = Constants.DEFAULT_CLIENT_ID;
 
-    private long timerDeadlineNanos;
 
-    private final CopyOnWriteArrayList<ClientListener> listeners = new CopyOnWriteArrayList<>();
+    private static final int HIDDEN_CARD_ID = 0;
+    private final CopyOnWriteArrayList<IClientEvents> listeners = new CopyOnWriteArrayList<>();
 
     private enum Command {
         CONNECT("/connect"), DISCONNECT("/disconnect"), QUIT("/quit"),
@@ -100,7 +103,7 @@ public enum Client {
      */
     public synchronized boolean connectToServer(String name, String host, int port) throws IOException {
         if (isConnected() || name == null || name.isBlank()
-                || host == null || host.isBlank() || port < 1 || port > 65535) {
+                || host == null || host.isBlank() || port < Constants.MIN_PORT || port > Constants.MAX_PORT) {
             return false;
         }
         clientName = name.trim();
@@ -109,7 +112,7 @@ public enum Client {
         }
         try {
             sendConnectionData();
-            emit(listener -> listener.onConnectionChanged(true));
+            passToUICallback(IConnectionEvents.class, listener -> listener.onConnectionChanged(true));
             return true;
         } catch (IOException e) {
             closeServerConnection(server);
@@ -130,87 +133,58 @@ public enum Client {
         }
     }
 
-    /** Send the Swing view's readiness intent.
-     * @throws IOException when the local write fails
-     */
-    public void requestReady() throws IOException {
-        sendReady();
-    }
-
-    /** Send the Swing view's reset intent.
-     * @throws IOException when the local write fails
-     */
-    public void requestReset() throws IOException {
-        sendReset();
-    }
-
-    /** Send a card play through the same endpoint as terminal input.
-     * @param cardId private hand ID
-     * @param x target column
-     * @param y target row
-     * @throws IOException when the local write fails
-     */
-    public void playCard(int cardId, int x, int y) throws IOException {
-        sendCardAction(cardId, x, y);
-    }
-
     /** Close only this client's current socket; Server observes its departure. */
     public synchronized void disconnectClient() {
         closeServerConnection(server);
     }
 
-    /** Subscribe a view and give it the current values once.
+    /** Register a view before connecting so it receives the server's events as they arrive.
      * @param listener subscriber whose callbacks should return quickly
      */
-    public synchronized void subscribe(ClientListener listener) {
-        if (listeners.addIfAbsent(Objects.requireNonNull(listener))) {
-            ClientSnapshot state = snapshot();
-            listener.onConnectionChanged(state.connected());
-            listener.onGameChanged(state.phase(), state.round(), state.currentTurnId());
-            listener.onPlayersChanged(state.clientId(), state.players());
-            listener.onBoardChanged(state.grid());
-            listener.onHandChanged(cardsInHand());
-            listener.onTimerChanged(state.remainingMillis());
-        }
+    public void registerCallback(IClientEvents listener) {
+        listeners.addIfAbsent(Objects.requireNonNull(listener));
     }
 
     /** Remove this subscriber without closing the connection.
      * @param listener subscriber to remove
      * @return whether the subscriber was registered
      */
-    public boolean unsubscribe(ClientListener listener) {
+    public boolean unregisterCallback(IClientEvents listener) {
         return listeners.remove(listener);
     }
 
     /** Capture the socket this window observed so a deferred close cannot affect a newer socket.
      * @param listener window being closed
+     * @param views event subscribers owned by that window
      * @return cleanup for that socket, or a no-op if already detached
      */
-    synchronized Runnable unsubscribeForClose(ClientListener listener) {
-        if (!unsubscribe(listener)) {
+    synchronized Runnable unregisterForClose(IClientEvents listener, IClientEvents... views) {
+        for (IClientEvents view : views) {
+            unregisterCallback(view);
+        }
+        if (!unregisterCallback(listener)) {
             return () -> {};
         }
         Socket connection = server;
         return () -> closeServerConnection(connection);
     }
 
-    /** Read the accepted display values together, for example when adding a subscriber.
-     * @return an immutable copy of the current state
+    /** Copy the public roster before Swing queues its update on the EDT.
+     * @return detached users sorted by client ID, with placeholder cards for public counts
      */
-    public synchronized ClientSnapshot snapshot() {
-        return new ClientSnapshot(isConnected(), clientId, phase, round, currentTurnId,
-                remainingMillis(), playerRows(), boardRows(), new ArrayList<>(cardCatalog.values()), localHand());
-    }
-
-    /** Copy the public roster so later User changes cannot alter a queued update.
-     * @return public player rows sorted by client ID
-     */
-    private List<Player> playerRows() {
+    private List<User> playerRows() {
         return knownUsers.values().stream()
                 .sorted(Comparator.comparingLong(User::getClientId))
-                .map(user -> new Player(user.getClientId(), user.getDisplayName(),
-                        user.isReady(), user.isSubmitted(), user.isMyTurn(), user.getPoints(),
-                        user.getHand().size()))
+                .map(user -> {
+                    User copy = new User(user.getClientId(), user.getClientName());
+                    copy.setReady(user.isReady());
+                    copy.setSubmitted(user.isSubmitted());
+                    copy.setMyTurn(user.isMyTurn());
+                    copy.setPoints(user.getPoints());
+                    // Zero is a placeholder, so the roster never gets private card IDs.
+                    copy.setHand(Collections.nCopies(user.getHand().size(), HIDDEN_CARD_ID));
+                    return copy;
+                })
                 .toList();
     }
 
@@ -239,40 +213,31 @@ public enum Client {
         return localHand().stream().map(cardCatalog::get).filter(Objects::nonNull).toList();
     }
 
-    /** Convert the local deadline to a duration for display.
-     * @return estimated remaining milliseconds, or zero after expiration
+    /** Deliver an event to objects implementing its interface.
+     * @param eventType interface for this event
+     * @param callback method to call on each matching object
      */
-    private int remainingMillis() {
-        long remaining = timerDeadlineNanos == 0 ? 0
-                : Math.max(0, (timerDeadlineNanos - System.nanoTime()) / 1_000_000);
-        return (int) Math.min(Integer.MAX_VALUE, remaining);
-    }
-
-    /** Call the relevant method on each subscriber on the current thread.
-     * @param callback the listener method to call
-     */
-    private void emit(Consumer<ClientListener> callback) {
-        listeners.forEach(callback);
-    }
-
-    /** Notify subscribers with one shared, immutable copy of the roster. */
-    private void emitPlayers() {
-        if (!listeners.isEmpty()) {
-            List<Player> players = playerRows();
-            emit(listener -> listener.onPlayersChanged(clientId, players));
+    private <T extends IClientEvents> void passToUICallback(Class<T> eventType, Consumer<T> callback) {
+        for (IClientEvents listener : listeners) {
+            if (eventType.isInstance(listener)) {
+                callback.accept(eventType.cast(listener));
+            }
         }
     }
 
-    /** Notify subscribers after a phase, round, or current-turn update. */
-    private void emitGame() {
-        emit(listener -> listener.onGameChanged(phase, round, currentTurnId));
+    /** Give the views detached User copies for this roster update. */
+    private void emitPlayers() {
+        if (!listeners.isEmpty()) {
+            List<User> players = playerRows();
+            passToUICallback(IPlayerEvents.class, listener -> listener.onPlayersChanged(clientId, players));
+        }
     }
 
     /** Notify subscribers with one shared copy after a board change. */
     private void emitBoard() {
         if (!listeners.isEmpty()) {
             List<List<Integer>> cells = boardRows();
-            emit(listener -> listener.onBoardChanged(cells));
+            passToUICallback(IGameBoardEvents.class, listener -> listener.onBoardChanged(cells));
         }
     }
 
@@ -280,7 +245,7 @@ public enum Client {
     private void emitHand() {
         if (!listeners.isEmpty()) {
             List<Card> cards = cardsInHand();
-            emit(listener -> listener.onHandChanged(cards));
+            passToUICallback(IGameBoardEvents.class, listener -> listener.onHandChanged(cards));
         }
     }
 
@@ -335,8 +300,8 @@ public enum Client {
                 }
                 try {
                     int port = Integer.parseInt(endpoint[1]);
-                    if (port < 1 || port > 65535) {
-                        LoggerUtil.INSTANCE.info("Port must be between 1 and 65535");
+                    if (port < Constants.MIN_PORT || port > Constants.MAX_PORT) {
+                        LoggerUtil.INSTANCE.info("Port must be between " + Constants.MIN_PORT + " and " + Constants.MAX_PORT);
                     } else {
                         if (connect(endpoint[0], port)) {
                             sendConnectionData();
@@ -408,19 +373,19 @@ public enum Client {
 
     /**
      * Send this client's READY intent; only the server confirms readiness.
-     * Called by processClientCommand() for the matching slash command.
+     * Called by the terminal command or the matching Swing button.
      * @throws IOException if the request cannot be written to the server
      */
-    private void sendReady() throws IOException {
+    public void sendReady() throws IOException {
         sendAction(PayloadType.READY, null);
     }
 
     /**
      * Send this client's RESET intent; GameServer checks participant eligibility.
-     * Called by processClientCommand() for the matching slash command.
+     * Called by the terminal command or the matching Swing button.
      * @throws IOException if the request cannot be written to the server
      */
-    private void sendReset() throws IOException {
+    public void sendReset() throws IOException {
         sendAction(PayloadType.RESET, null);
     }
 
@@ -601,13 +566,35 @@ public enum Client {
     }
 
     /**
-     * Store and announce the authoritative phase received by processPayload().
+     * Apply the authoritative phase before notifying views. INACTIVE clears the
+     * session, while EVALUATION closes the turn and leaves scores visible.
      * @param payload the public phase update
      */
     private void processGamePhase(Payload payload) {
-        phase = payload.getMessage();
-        LoggerUtil.INSTANCE.info("Game phase: " + payload.getMessage());
-        emitGame();
+        Phase phase = Phase.valueOf(payload.getMessage());
+        if (phase == Phase.INACTIVE) {
+            clearSession();
+        } else if (phase == Phase.EVALUATION) {
+            knownUsers.values().forEach(user -> user.setMyTurn(false));
+        }
+        LoggerUtil.INSTANCE.info("Game phase: " + phase);
+        passToUICallback(IGameFlowEvents.class, listener -> listener.onPhaseChanged(phase));
+        if (phase == Phase.INACTIVE || phase == Phase.EVALUATION) {
+            emitPlayers();
+        }
+    }
+
+    /** Clear game data while keeping connected users and their identities available for chat. */
+    private void clearSession() {
+        grid = null;
+        cardCatalog.clear();
+        for (User user : knownUsers.values()) {
+            user.setReady(false);
+            user.setMyTurn(false);
+            user.setSubmitted(false);
+            user.setPoints(0);
+            user.setHand(List.of());
+        }
     }
 
     /**
@@ -642,7 +629,7 @@ public enum Client {
      * Called by processPayload() for SERVER_SYNC.
      * Refresh the public user records while retaining hands added by card messages.
      *
-     * @param userList the user records received in the snapshot
+     * @param userList the public user records received from the server
      */
     private void processServerSync(UserListPayload userList) {
         for (User user : userList.getUsers()) {
@@ -704,7 +691,7 @@ public enum Client {
         LoggerUtil.INSTANCE.info(TextFX.colorize(payload.getMessage(), TextFX.Color.CYAN));
         String message = payload.getMessage();
         if (message != null) {
-            emit(listener -> listener.onMessage(message, false));
+            passToUICallback(IMessageEvents.class, listener -> listener.onMessage(message, false));
         }
     }
 
@@ -721,7 +708,7 @@ public enum Client {
         }
         boolean chat = payload.getClientId() != Constants.DEFAULT_CLIENT_ID;
         LoggerUtil.INSTANCE.info(chat ? message : TextFX.colorize(message, TextFX.Color.CYAN));
-        emit(listener -> listener.onMessage(message, chat));
+        passToUICallback(IMessageEvents.class, listener -> listener.onMessage(message, chat));
     }
 
     /** Store approximate remaining time for display; only Server expires turns.
@@ -729,9 +716,7 @@ public enum Client {
      */
     private void processTimerSync(IntPayload payload) {
         int milliseconds = Math.max(0, payload.getValue());
-        timerDeadlineNanos = milliseconds == 0 ? 0
-                : System.nanoTime() + milliseconds * 1_000_000L;
-        emit(listener -> listener.onTimerChanged(milliseconds));
+        passToUICallback(IGameTimerEvents.class, listener -> listener.onTimerChanged(milliseconds));
     }
 
     /**
@@ -757,19 +742,9 @@ public enum Client {
             out = null;
             clientId = Constants.DEFAULT_CLIENT_ID;
             knownUsers.clear();
-            grid = null;
-            cardCatalog.clear();
-            phase = "INACTIVE";
-            round = 0;
-            currentTurnId = Constants.DEFAULT_CLIENT_ID;
-            timerDeadlineNanos = 0;
+            clearSession();
             LoggerUtil.INSTANCE.info(TextFX.colorize("Disconnected", TextFX.Color.YELLOW));
-            emit(listener -> listener.onConnectionChanged(false));
-            emitGame();
-            emitPlayers();
-            emitBoard();
-            emitHand();
-            emit(listener -> listener.onTimerChanged(0));
+            passToUICallback(IConnectionEvents.class, listener -> listener.onConnectionChanged(false));
         }
     }
 
@@ -793,13 +768,13 @@ public enum Client {
     }
 
     /**
-     * Send a proposed card play; only GameServer validates ownership and target.
+     * Send a card play from the terminal or Swing. GameServer validates the card and target.
      * @param cardId card ID from this client's private hand
      * @param x target column
      * @param y target row
      * @throws IOException when the local write fails
      */
-    private void sendCardAction(int cardId, int x, int y) throws IOException {
+    public void sendCardAction(int cardId, int x, int y) throws IOException {
         CardActionPayload payload = new CardActionPayload();
         payload.setPayloadType(PayloadType.CARD_ACTION);
         payload.setCardId(cardId);
@@ -845,19 +820,18 @@ public enum Client {
         }
     }
 
-    /** Rebuild the starting board or clear it on reset.
+    /** Rebuild the starting board and notify the view. A zero-size seed from Cards still clears it.
      * @param payload authoritative dimensions and seed
      */
     private void processGridSeed(GridSeedPayload payload) {
         if (payload.getWidth() == 0 && payload.getHeight() == 0) {
             grid = null;
+            emitBoard();
         } else if (payload.getWidth() > 0 && payload.getHeight() > 0
                 && payload.getWidth() <= 100 && payload.getHeight() <= 100) {
             grid = new Grid(payload.getWidth(), payload.getHeight(), payload.getSeed());
-        } else {
-            return;
+            emitBoard();
         }
-        emitBoard();
     }
 
     /** Apply one authoritative cell update.
@@ -901,7 +875,7 @@ public enum Client {
         User player = knownUsers.get(payload.getClientId());
         if (player != null && player.getClientId() != clientId) {
             // Real card IDs are positive. Zero stands for an unknown card.
-            player.setHand(Collections.nCopies(payload.getValue(), 0));
+            player.setHand(Collections.nCopies(payload.getValue(), HIDDEN_CARD_ID));
         }
         LoggerUtil.INSTANCE.info("Player " + payload.getClientId()
                 + " has " + payload.getValue() + " cards");
@@ -914,27 +888,27 @@ public enum Client {
     }
 
     /**
-     * Store and announce the server's public round number.
-     * @param payload the authoritative current round
+     * Start the displayed round and clear the previous round's acted flags.
+     * @param payload the authoritative round number
      */
     private void processRound(IntPayload payload) {
-        round = payload.getValue();
-        LoggerUtil.INSTANCE.info("Round " + payload.getValue());
-        emitGame();
+        int round = payload.getValue();
+        knownUsers.values().forEach(user -> user.setSubmitted(false));
+        LoggerUtil.INSTANCE.info("Round " + round);
+        passToUICallback(IGameFlowEvents.class, listener -> listener.onRoundChanged(round));
+        emitPlayers();
     }
 
     /**
      * Apply the public turn owner to each known User for terminal and UI display.
-     * An owner ID of zero clears every flag; GameServer still validates actions.
+     * GameServer still validates actions against the selected turn.
      * @param payload the owner ID selected by GameServer
      */
     private void processCurrentTurn(Payload payload) {
-        currentTurnId = payload.getClientId();
         for (User user : knownUsers.values()) {
             user.setMyTurn(user.getClientId() == payload.getClientId());
         }
         LoggerUtil.INSTANCE.info("Current turn: " + payload.getClientId());
-        emitGame();
         emitPlayers();
     }
 }
