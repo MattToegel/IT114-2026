@@ -26,6 +26,7 @@ import javax.swing.SwingUtilities;
 
 /** Navigate the Swing screens, forward user actions, and respond to connection events. */
 public final class ClientUI extends JPanel implements IConnectionEvents {
+    private static final String WINDOW_TITLE = "UCID Grid and Cards";
     private static final String CONNECTION_CARD = "connection";
     private static final String DETAILS_CARD = "details";
     private static final String GAME_CARD = "game";
@@ -49,7 +50,6 @@ public final class ClientUI extends JPanel implements IConnectionEvents {
     private final GameEventsView events = new GameEventsView(this::updateView);
     private final GameView game = new GameView(this::updateView,
             () -> enqueue(() -> send(client::sendReady)),
-            () -> enqueue(() -> send(client::sendReset)),
             (cardId, x, y) -> enqueue(() -> send(() -> client.sendCardAction(cardId, x, y))));
     private boolean closed;
 
@@ -93,7 +93,7 @@ public final class ClientUI extends JPanel implements IConnectionEvents {
         if (!SwingUtilities.isEventDispatchThread()) {
             throw new IllegalStateException("Show ClientUI on the EDT");
         }
-        JFrame frame = new JFrame("UCID Grid and Cards");
+        JFrame frame = new JFrame(WINDOW_TITLE);
         frame.setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
         frame.setContentPane(this);
         frame.setSize(START_SIZE);
@@ -162,7 +162,7 @@ public final class ClientUI extends JPanel implements IConnectionEvents {
         enqueue(() -> {
             try {
                 if (!client.connectToServer(name, host, port)) {
-                    showConnectionError("Already connected or invalid connection details");
+                    showConnectionError("Check the name and server address, or disconnect before trying again");
                 }
             } catch (IOException e) {
                 showConnectionError("Connection failed: " + e.getMessage());
@@ -207,10 +207,13 @@ public final class ClientUI extends JPanel implements IConnectionEvents {
         });
     }
 
-    /** Show chat and game when connected, and clear the views on disconnect. */
+    /** Update the window title and switch screens after a connection event. */
     @Override
-    public void onConnectionChanged(boolean connected) {
+    public void onConnectionChanged(boolean connected, String clientName) {
         updateView(() -> {
+            if (getTopLevelAncestor() instanceof JFrame frame) {
+                frame.setTitle(connected ? WINDOW_TITLE + " - " + clientName : WINDOW_TITLE);
+            }
             if (!connected) {
                 users.showPlayers(List.of());
                 game.showPhase(Phase.INACTIVE);

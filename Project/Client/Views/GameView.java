@@ -46,8 +46,8 @@ public final class GameView extends JPanel implements IGameFlowEvents, IPlayerEv
     private final JLabel readyLabel = new JLabel("Ready: 0");
     private final JLabel turnLabel = new JLabel("Current turn: none");
     private final JButton readyButton = new JButton("Mark Ready");
-    private final JButton resetButton = new JButton("Reset Session");
     private final JComboBox<CardChoice> handBox = new JComboBox<>();
+    private final JLabel spectatorLabel = new JLabel("Spectating");
     private final JPanel gridPanel = new JPanel();
     private JButton[][] cells = new JButton[0][0];
     private boolean ready;
@@ -55,7 +55,7 @@ public final class GameView extends JPanel implements IGameFlowEvents, IPlayerEv
     private Phase phase = Phase.INACTIVE;
 
     /** Build the phase status, ready screen, and board controls on the EDT. */
-    public GameView(Consumer<Runnable> updateView, Runnable markReady, Runnable reset, CardPlay play) {
+    public GameView(Consumer<Runnable> updateView, Runnable markReady, CardPlay play) {
         super(new BorderLayout(6, 6));
         this.updateView = updateView;
         this.play = play;
@@ -65,7 +65,6 @@ public final class GameView extends JPanel implements IGameFlowEvents, IPlayerEv
         status.add(roundLabel);
         status.add(readyLabel);
         status.add(turnLabel);
-        status.add(resetButton);
         add(status, BorderLayout.NORTH);
 
         JPanel readyView = new JPanel(new FlowLayout(FlowLayout.LEFT));
@@ -77,12 +76,12 @@ public final class GameView extends JPanel implements IGameFlowEvents, IPlayerEv
         hand.add(new JLabel("Your card"));
         handBox.setToolTipText("Select a card, then click a grid cell");
         hand.add(handBox);
+        hand.add(spectatorLabel);
         playView.add(hand, BorderLayout.SOUTH);
         phaseCards.add(playView, PLAY_CARD);
         add(phaseCards, BorderLayout.CENTER);
 
         readyButton.addActionListener(event -> markReady.run());
-        resetButton.addActionListener(event -> reset.run());
         showPhase(Phase.INACTIVE);
     }
 
@@ -176,7 +175,7 @@ public final class GameView extends JPanel implements IGameFlowEvents, IPlayerEv
     private void updateControls() {
         readyButton.setEnabled(!ready
                 && (phase == Phase.INACTIVE || phase == Phase.READY));
-        resetButton.setEnabled(ready);
+        spectatorLabel.setVisible(!ready && (phase == Phase.IN_PROGRESS || phase == Phase.EVALUATION));
         handBox.setEnabled(canPlay());
         for (JButton[] row : cells) {
             for (JButton button : row) {

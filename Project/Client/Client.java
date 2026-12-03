@@ -48,6 +48,7 @@ public enum Client {
     private boolean isRunning = true;
 
     private String clientName;
+    private int roundNumber;
 
     private long clientId = Constants.DEFAULT_CLIENT_ID;
 
@@ -99,7 +100,7 @@ public enum Client {
      * @param host server hostname
      * @param port server port
      * @return true when the local connection request was sent
-     * @throws IOException if the name request cannot be written
+     * @throws IOException if the connection cannot be opened or the name cannot be sent
      */
     public synchronized boolean connectToServer(String name, String host, int port) throws IOException {
         if (isConnected() || name == null || name.isBlank()
@@ -112,7 +113,6 @@ public enum Client {
         }
         try {
             sendConnectionData();
-            passToUICallback(IConnectionEvents.class, listener -> listener.onConnectionChanged(true));
             return true;
         } catch (IOException e) {
             closeServerConnection(server);
@@ -250,9 +250,9 @@ public enum Client {
     }
 
     /** Open streams in header-safe order and start a background receiver. */
-    private synchronized boolean connect(String host, int port) {
+    private synchronized boolean connect(String host, int port) throws IOException {
         if (isConnected()) {
-            LoggerUtil.INSTANCE.info("Already connected; use /disconnect first");
+            showCommandReply("Already connected. Use /disconnect first");
             return false;
         }
         Socket candidate = new Socket();
@@ -269,13 +269,12 @@ public enum Client {
             LoggerUtil.INSTANCE.info("Connection opened");
             return true;
         } catch (IOException e) {
-            LoggerUtil.INSTANCE.info("Connection failed: " + e.getMessage());
             try {
                 candidate.close();
             } catch (IOException closeError) {
                 LoggerUtil.INSTANCE.info("Could not close failed connection: " + closeError.getMessage());
             }
-            return false;
+            throw e;
         }
     }
 
@@ -290,35 +289,38 @@ public enum Client {
         switch (command) {
             case CONNECT:
                 if (clientName == null || clientName.isBlank()) {
-                    LoggerUtil.INSTANCE.info("Set a name with /name <name> before connecting");
+                    showCommandReply("Set a name with /name <name> before connecting");
                     return true;
                 }
                 String[] endpoint = arguments.split(":", -1);
                 if (endpoint.length != 2 || endpoint[0].isBlank()) {
-                    LoggerUtil.INSTANCE.info("Use /connect <host>:<port>");
+                    showCommandReply("Use /connect <host>:<port>");
                     return true;
                 }
                 try {
                     int port = Integer.parseInt(endpoint[1]);
                     if (port < Constants.MIN_PORT || port > Constants.MAX_PORT) {
-                        LoggerUtil.INSTANCE.info("Port must be between " + Constants.MIN_PORT + " and " + Constants.MAX_PORT);
+                        showCommandReply("Port must be between " + Constants.MIN_PORT + " and " + Constants.MAX_PORT);
                     } else {
                         if (connect(endpoint[0], port)) {
                             sendConnectionData();
                         }
                     }
                 } catch (NumberFormatException e) {
-                    LoggerUtil.INSTANCE.info("Port must be a whole number");
+                    showCommandReply("Port must be a whole number");
+                } catch (IOException e) {
+                    showCommandReply("Connection failed: " + e.getMessage());
+                    closeServerConnection(server);
                 }
                 return true;
             case SET_NAME:
                 if (isConnected()) {
-                    LoggerUtil.INSTANCE.info("Disconnect before changing your name");
+                    showCommandReply("Disconnect before changing your name");
                 } else if (arguments.isBlank()) {
-                    LoggerUtil.INSTANCE.info("Use /name <name>");
+                    showCommandReply("Use /name <name>");
                 } else {
                     clientName = arguments;
-                    LoggerUtil.INSTANCE.info("Name set to " + arguments);
+                    showCommandReply("Name set to " + arguments);
                 }
                 return true;
             case USERS:
@@ -329,7 +331,7 @@ public enum Client {
                                 + (user.isSubmitted() ? " [submitted]" : " [not submitted]")
                                 + " points: " + user.getPoints()
                                 + " cards: " + user.getHand().size() + "\n"));
-                LoggerUtil.INSTANCE.info(builder.toString());
+                showCommandReply(builder.toString());
                 return true;
             case REVERSE:
                 sendReverse(arguments);
@@ -341,16 +343,16 @@ public enum Client {
                 sendReset();
                 return true;
             case CARD:
-                String[] values = arguments.trim().split("\s+");
+                String[] values = arguments.trim().split("\\s+");
                 if (values.length != 3) {
-                    LoggerUtil.INSTANCE.info("Use /card <cardId> <x> <y>");
+                    showCommandReply("Use /card <cardId> <x> <y>");
                     return true;
                 }
                 try {
                     sendCardAction(Integer.parseInt(values[0]), Integer.parseInt(values[1]),
                             Integer.parseInt(values[2]));
                 } catch (NumberFormatException e) {
-                    LoggerUtil.INSTANCE.info("Use whole numbers for /card");
+                    showCommandReply("Use whole numbers for /card");
                 }
                 return true;
             case HAND:
@@ -382,10 +384,10 @@ public enum Client {
 
     /**
      * Send this client's RESET intent; GameServer checks participant eligibility.
-     * Called by the terminal command or the matching Swing button.
+     * Called by processClientCommand() for the matching slash command.
      * @throws IOException if the request cannot be written to the server
      */
-    public void sendReset() throws IOException {
+    private void sendReset() throws IOException {
         sendAction(PayloadType.RESET, null);
     }
 
@@ -586,6 +588,7 @@ public enum Client {
 
     /** Clear game data while keeping connected users and their identities available for chat. */
     private void clearSession() {
+        roundNumber = 0;
         grid = null;
         cardCatalog.clear();
         for (User user : knownUsers.values()) {
@@ -644,7 +647,7 @@ public enum Client {
 
     /**
      * Called by processPayload() for CLIENT_ID, the registration confirmation.
-     * Records this client's server-assigned identity and displays it.
+     * Records the assigned identity and tells the UI the accepted name.
      *
      * @param confirmation the accepted name and assigned positive ID
      */
@@ -653,45 +656,51 @@ public enum Client {
         knownUsers.put(clientId, new User(clientId, confirmation.getClientName()));
         LoggerUtil.INSTANCE.info(TextFX.colorize(
                 "Connected as " + confirmation.getClientName() + "#" + clientId, TextFX.Color.GREEN));
+        passToUICallback(IConnectionEvents.class,
+                listener -> listener.onConnectionChanged(true, confirmation.getClientName()));
         emitPlayers();
     }
 
     /**
      * Called by processPayload() for SERVER_JOIN.
-     * Adds the new identity to the local map and displays the join notice.
+     * Adds the user to the roster and sends the join notice to chat.
      *
      * @param connection the identity of the user who joined
      */
     private void processServerJoin(ConnectionPayload connection) {
         User user = new User(connection.getClientId(), connection.getClientName());
         knownUsers.putIfAbsent(user.getClientId(), user);
-        LoggerUtil.INSTANCE.info(TextFX.colorize(user.getDisplayName() + " joined", TextFX.Color.GREEN));
+        String message = user.getDisplayName() + " joined";
+        LoggerUtil.INSTANCE.info(TextFX.colorize(message, TextFX.Color.GREEN));
+        passToUICallback(IMessageEvents.class, listener -> listener.onMessage(message, true));
         emitPlayers();
     }
 
     /**
      * Called by processPayload() for SERVER_LEAVE.
-     * Removes the identity from the local map and reports it only if it was present.
+     * Removes the user from the roster and sends the leave notice to chat.
      *
      * @param payload the ID of the user who left; the name is already stored locally
      */
     private void processServerLeave(Payload payload) {
         User user = knownUsers.remove(payload.getClientId());
         if (user != null) {
-            LoggerUtil.INSTANCE.info(TextFX.colorize(user.getDisplayName() + " left", TextFX.Color.YELLOW));
+            String message = user.getDisplayName() + " left";
+            LoggerUtil.INSTANCE.info(TextFX.colorize(message, TextFX.Color.YELLOW));
+            passToUICallback(IMessageEvents.class, listener -> listener.onMessage(message, true));
             emitPlayers();
         }
     }
 
     /**
-     * Called by processPayload() to display a REVERSE response in cyan.
+     * Show the reverse-command reply in Chat and in the terminal log.
      * @param payload the completed reverse-command result
      */
     private void processReverse(Payload payload) {
         LoggerUtil.INSTANCE.info(TextFX.colorize(payload.getMessage(), TextFX.Color.CYAN));
         String message = payload.getMessage();
         if (message != null) {
-            passToUICallback(IMessageEvents.class, listener -> listener.onMessage(message, false));
+            passToUICallback(IMessageEvents.class, listener -> listener.onMessage(message, true));
         }
     }
 
@@ -744,7 +753,7 @@ public enum Client {
             knownUsers.clear();
             clearSession();
             LoggerUtil.INSTANCE.info(TextFX.colorize("Disconnected", TextFX.Color.YELLOW));
-            passToUICallback(IConnectionEvents.class, listener -> listener.onConnectionChanged(false));
+            passToUICallback(IConnectionEvents.class, listener -> listener.onConnectionChanged(false, ""));
         }
     }
 
@@ -791,7 +800,13 @@ public enum Client {
         return user == null ? List.of() : user.getHand();
     }
 
-    /** Display the local player's private hand as one log message. */
+    /** Send a local slash command reply to the terminal and Swing chat. */
+    private void showCommandReply(String message) {
+        LoggerUtil.INSTANCE.info(message);
+        passToUICallback(IMessageEvents.class, listener -> listener.onMessage(message, true));
+    }
+
+    /** Show the local player's private hand in a single command reply. */
     private synchronized void showHand() {
         List<Integer> hand = localHand();
         StringBuilder message = new StringBuilder("Your hand: ");
@@ -799,12 +814,12 @@ public enum Client {
         for (int id : hand) {
             message.append(System.lineSeparator()).append(cardCatalog.get(id));
         }
-        LoggerUtil.INSTANCE.info(message.toString());
+        showCommandReply(message.toString());
     }
 
-    /** Show the latest server-confirmed grid to the terminal user. */
+    /** Show the latest server-confirmed grid as a command reply. */
     private synchronized void showGrid() {
-        LoggerUtil.INSTANCE.info(grid == null ? "No active grid" : grid.toString());
+        showCommandReply(grid == null ? "No active grid" : grid.toString());
     }
 
     /** Apply a public acted flag to the local User used by /users.
@@ -888,15 +903,20 @@ public enum Client {
     }
 
     /**
-     * Start the displayed round and clear the previous round's acted flags.
+     * Display the first known round without changing the roster received at login.
+     * Clear acted flags when an established session advances to a new round.
      * @param payload the authoritative round number
      */
     private void processRound(IntPayload payload) {
         int round = payload.getValue();
-        knownUsers.values().forEach(user -> user.setSubmitted(false));
+        boolean nextRound = roundNumber > 0 && round > roundNumber;
+        roundNumber = round;
+        if (nextRound) {
+            knownUsers.values().forEach(user -> user.setSubmitted(false));
+            emitPlayers();
+        }
         LoggerUtil.INSTANCE.info("Round " + round);
         passToUICallback(IGameFlowEvents.class, listener -> listener.onRoundChanged(round));
-        emitPlayers();
     }
 
     /**
