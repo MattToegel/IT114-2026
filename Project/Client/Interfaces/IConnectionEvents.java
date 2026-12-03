@@ -1,7 +1,7 @@
 package Project.Client.Interfaces;
 
-/** Connection events used by the window to choose the active screen. */
+/** Connection events used by the window to set its title and choose a screen. */
 public interface IConnectionEvents extends IClientEvents {
-    /** Report whether this client has an open connection. */
-    void onConnectionChanged(boolean connected);
+    /** Report the accepted name on connection, or an empty name on disconnect. */
+    void onConnectionChanged(boolean connected, String clientName);
 }

@@ -43,10 +43,10 @@ public final class ChatView extends JPanel implements IMessageEvents {
         }
     }
 
-    /** Accept chat messages and display them on the EDT. */
+    /** Append player messages, command replies, and presence notices on the EDT. */
     @Override
-    public void onMessage(String message, boolean chat) {
-        if (chat) {
+    public void onMessage(String message, boolean showInChat) {
+        if (showInChat) {
             updateView.accept(() -> append(message));
         }
     }

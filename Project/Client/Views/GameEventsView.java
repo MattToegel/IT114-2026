@@ -42,8 +42,8 @@ public final class GameEventsView extends JPanel implements IMessageEvents, IGam
 
     /** Display notices and replies on the EDT. */
     @Override
-    public void onMessage(String message, boolean chat) {
-        if (!chat) {
+    public void onMessage(String message, boolean showInChat) {
+        if (!showInChat) {
             updateView.accept(() -> append(message));
         }
     }

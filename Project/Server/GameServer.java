@@ -195,7 +195,7 @@ final class GameServer {
         if (fired != activeDeadline) {
             return;
         }
-        activeDeadline = null;
+        cancelDeadline();
         switch (phase) {
             case READY:
                 onReadyExpire();
@@ -243,17 +243,9 @@ final class GameServer {
      * @param client the disconnected user
      */
     void onClientLeft(User client) {
-        User departed = players.remove(client.getClientId());
-        if (departed == null) {
+        if (players.remove(client.getClientId()) == null) {
             return;
         }
-        client.setHand(List.of());
-        Server.INSTANCE.sendGameAction(recipient -> recipient.sendCardCount(client.getClientId(), 0));
-        client.setReady(false);
-        client.setMyTurn(false);
-        client.setSubmitted(false);
-        client.setPoints(0);
-        Server.INSTANCE.sendGameAction(recipient -> recipient.sendReadyStatus(client.getClientId(), false));
         if (players.isEmpty()) {
             resetSession("Session ended because all players left");
         } else if (phase == Phase.IN_PROGRESS) {
@@ -275,12 +267,6 @@ final class GameServer {
         }
         if (roundNumber > 0) {
             Server.INSTANCE.sendTo(recipientId, recipient -> recipient.sendRound(roundNumber));
-            // A round message clears acted flags, so restore the actions already taken.
-            for (User player : players.values()) {
-                if (player.isSubmitted()) {
-                    Server.INSTANCE.sendTo(recipientId, recipient -> recipient.sendTurnStatus(player.getClientId(), true));
-                }
-            }
         }
         int remaining = remainingMillis();
         if (remaining > 0) {
@@ -317,8 +303,6 @@ final class GameServer {
         phase = Phase.IN_PROGRESS;
         Server.INSTANCE.sendGameAction(recipient -> recipient.sendGamePhase(phase));
         Server.INSTANCE.sendGameAction(recipient -> recipient.sendRound(roundNumber));
-        Server.INSTANCE.sendGameAction(recipient -> recipient.sendMessage(Constants.DEFAULT_CLIENT_ID,
-                "On your turn use /card <cardId> <x> <y>"));
         onTurnStart();
     }
 
@@ -343,7 +327,7 @@ final class GameServer {
         Server.INSTANCE.sendGameAction(recipient -> recipient.sendCardCount(currentTurnPlayerId, current.getHand().size()));
         Server.INSTANCE.sendGameAction(recipient -> recipient.sendCurrentTurn(currentTurnPlayerId));
         Server.INSTANCE.sendGameAction(recipient -> recipient.sendMessage(Constants.DEFAULT_CLIENT_ID, players.get(currentTurnPlayerId).getDisplayName()
-                + " has " + ((TURN_MS + 999) / 1000) + " seconds to /card <cardId> <x> <y>"));
+                + " has " + ((TURN_MS + 999) / 1000) + " seconds to play"));
         schedule(TURN_MS);
     }
 
@@ -444,6 +428,7 @@ final class GameServer {
 
     /** Cancel the active deadline before a reset or phase/turn replacement. */
     private void cancelDeadline() {
+        deadlineAtMillis = 0;
         if (activeDeadline != null) {
             activeDeadline.cancel();
             activeDeadline = null;
