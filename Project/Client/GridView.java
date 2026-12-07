@@ -19,7 +19,7 @@ public final class GridView extends JPanel {
     private final BiConsumer<Integer, Integer> onCellSelected;
 
     /**
-     * Create the board on the EDT; ClientUI supplies its existing playAt method.
+     * Create the board on the EDT. GameView supplies the playAt callback.
      * @param onCellSelected callback receiving a column and row, not a payload
      */
     public GridView(BiConsumer<Integer, Integer> onCellSelected) {
