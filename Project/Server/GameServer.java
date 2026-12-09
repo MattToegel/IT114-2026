@@ -98,6 +98,10 @@ final class GameServer {
      * @param sender the requesting user
      */
     void handleReady(User sender) {
+        if (sender.isAway()) {
+            sendMessageTo(sender.getClientId(), "Return from Away before marking ready");
+            return;
+        }
         if (phase != Phase.INACTIVE && phase != Phase.READY) {
             Server.INSTANCE.sendTo(sender.getClientId(), recipient -> recipient.sendMessage(Constants.DEFAULT_CLIENT_ID, "Wait for the next ready check"));
             return;
@@ -117,6 +121,32 @@ final class GameServer {
         Server.INSTANCE.sendGameAction(recipient -> recipient.sendReadyStatus(sender.getClientId(), true));
     }
 
+    /**
+     * Broadcast accepted presence and update eligibility for this connected user.
+     * @param sender the user belonging to the requesting connection
+     * @param away true to step away, false to return
+     */
+    void handleAway(User sender, boolean away) {
+        if (sender.isAway() == away) {
+            return;
+        }
+        long id = sender.getClientId();
+        sender.setAway(away);
+        Server.INSTANCE.sendGameAction(recipient -> recipient.sendAwayStatus(id, away));
+
+        if (phase == Phase.READY && away && players.remove(id) != null) {
+            sender.setReady(false);
+            Server.INSTANCE.sendGameAction(recipient -> recipient.sendReadyStatus(id, false));
+        }
+        if (phase == Phase.IN_PROGRESS && players.containsKey(id)) {
+            if (away && id == currentTurnPlayerId) {
+                onTurnEnd();
+            } else if (!away && currentTurnPlayerId == Constants.DEFAULT_CLIENT_ID) {
+                onTurnStart();
+            }
+        }
+    }
+
     /** Validate card ownership and target before applying the server-owned modifier.
      * @param sender the requesting user
      * @param cardId proposed card ID
@@ -124,6 +154,10 @@ final class GameServer {
      * @param y target row
      */
     void handleCardAction(User sender, int cardId, int x, int y) {
+        if (sender.isAway()) {
+            sendMessageTo(sender.getClientId(), "Return from Away before playing a card");
+            return;
+        }
         try {
             checkSessionInProgress();
             checkIsParticipant(sender);
@@ -178,7 +212,7 @@ final class GameServer {
      * @param sender the requesting user
      */
     void handleReset(User sender) {
-        if (!players.containsKey(sender.getClientId())) {
+        if (sender.isAway() || !players.containsKey(sender.getClientId())) {
             Server.INSTANCE.sendTo(sender.getClientId(), recipient -> recipient.sendMessage(Constants.DEFAULT_CLIENT_ID, "Only an active participant can reset"));
             return;
         }
@@ -306,17 +340,22 @@ final class GameServer {
         onTurnStart();
     }
 
-    /** Choose the lowest-ID participant who has not acted, then announce the owner and deadline once. */
+    /** Choose the lowest-ID available participant who has not acted and announce the turn. */
     private void onTurnStart() {
         currentTurnPlayerId = players.entrySet().stream()
-                .filter(entry -> !entry.getValue().isSubmitted())
+                .filter(entry -> !entry.getValue().isAway() && !entry.getValue().isSubmitted())
                 .mapToLong(Map.Entry::getKey)
                 .min().orElse(Constants.DEFAULT_CLIENT_ID);
         for (User player : players.values()) {
             player.setMyTurn(player.getClientId() == currentTurnPlayerId);
         }
         if (currentTurnPlayerId == Constants.DEFAULT_CLIENT_ID) {
-            onRoundEnd();
+            if (allActed()) {
+                onRoundEnd();
+            } else {
+                Server.INSTANCE.sendGameAction(recipient -> recipient.sendCurrentTurn(Constants.DEFAULT_CLIENT_ID));
+                Server.INSTANCE.sendGameAction(recipient -> recipient.sendTimerSync(0));
+            }
             return;
         }
         User current = players.get(currentTurnPlayerId);
@@ -418,12 +457,14 @@ final class GameServer {
     }
 
     /**
-     * Check whether every remaining participant acted this round.
-     *
-     * @return true when every remaining participant has acted
+     * Check whether any available participants remain and all of them have acted.
+     * @return true when at least one participant is available and all available participants have acted
      */
     private boolean allActed() {
-        return !players.isEmpty() && players.values().stream().allMatch(player -> player.isSubmitted());
+        return players.values().stream().anyMatch(player -> !player.isAway())
+                && players.values().stream()
+                        .filter(player -> !player.isAway())
+                        .allMatch(User::isSubmitted);
     }
 
     /** Cancel the active deadline before a reset or phase/turn replacement. */

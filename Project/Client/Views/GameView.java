@@ -50,6 +50,7 @@ public final class GameView extends JPanel implements IGameFlowEvents, IPlayerEv
     private final JLabel spectatorLabel = new JLabel("Spectating");
     private final GridView gridPanel = new GridView(this::playAt);
     private boolean ready;
+    private boolean away;
     private boolean myTurn;
     private Phase phase = Phase.INACTIVE;
 
@@ -137,6 +138,7 @@ public final class GameView extends JPanel implements IGameFlowEvents, IPlayerEv
     /** Update status labels and play controls from the public User copies. */
     private void showPlayers(long clientId, List<User> players) {
         ready = false;
+        away = false;
         myTurn = false;
         String current = "none";
         int readyCount = 0;
@@ -149,6 +151,7 @@ public final class GameView extends JPanel implements IGameFlowEvents, IPlayerEv
             }
             if (player.getClientId() == clientId) {
                 ready = player.isReady();
+                away = player.isAway();
                 myTurn = player.isMyTurn();
             }
         }
@@ -172,7 +175,7 @@ public final class GameView extends JPanel implements IGameFlowEvents, IPlayerEv
 
     /** Enable local controls from the latest event values. The server validates requests. */
     private void updateControls() {
-        readyButton.setEnabled(!ready
+        readyButton.setEnabled(!away && !ready
                 && (phase == Phase.INACTIVE || phase == Phase.READY));
         spectatorLabel.setVisible(!ready && (phase == Phase.IN_PROGRESS || phase == Phase.EVALUATION));
         handBox.setEnabled(canPlay());
@@ -180,10 +183,10 @@ public final class GameView extends JPanel implements IGameFlowEvents, IPlayerEv
     }
 
     /** Check whether the current view allows sending a card action.
-     * @return true for this player's active turn with a held card
+     * @return true for an available player on their turn with a held card
      */
     private boolean canPlay() {
-        return phase == Phase.IN_PROGRESS && myTurn && handBox.getItemCount() > 0;
+        return !away && phase == Phase.IN_PROGRESS && myTurn && handBox.getItemCount() > 0;
     }
 
     /** Refresh the grid from the latest accepted board.

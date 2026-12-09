@@ -18,12 +18,14 @@ public final class UserListItem extends JPanel implements ListCellRenderer<User>
     private static final Color TURN_COLOR = new Color(38, 110, 205);
     private static final Color READY_COLOR = new Color(27, 128, 77);
     private static final Color ACTED_COLOR = new Color(174, 102, 18);
+    private static final Color AWAY_COLOR = new Color(132, 72, 161);
 
     private final JLabel name = new JLabel();
     private final JLabel totals = new JLabel();
     private final JPanel turn = createIndicator(TURN_COLOR);
     private final JPanel ready = createIndicator(READY_COLOR);
     private final JPanel acted = createIndicator(ACTED_COLOR);
+    private final JPanel away = createIndicator(AWAY_COLOR);
 
     /** Lay out the name and indicators above the points and card count. */
     public UserListItem() {
@@ -35,6 +37,7 @@ public final class UserListItem extends JPanel implements ListCellRenderer<User>
         indicators.add(turn);
         indicators.add(ready);
         indicators.add(acted);
+        indicators.add(away);
 
         JPanel heading = new JPanel(new BorderLayout());
         heading.setOpaque(false);
@@ -58,9 +61,11 @@ public final class UserListItem extends JPanel implements ListCellRenderer<User>
         turn.setOpaque(user.isMyTurn());
         ready.setOpaque(user.isReady());
         acted.setOpaque(user.isSubmitted());
+        away.setOpaque(user.isAway());
         getAccessibleContext().setAccessibleName(name.getText() + ", " + totals.getText());
         getAccessibleContext().setAccessibleDescription("Current turn: " + user.isMyTurn()
-                + ", ready: " + user.isReady() + ", acted: " + user.isSubmitted());
+                + ", ready: " + user.isReady() + ", acted: " + user.isSubmitted()
+                + ", away: " + user.isAway());
         return this;
     }
 

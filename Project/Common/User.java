@@ -12,11 +12,25 @@ public class User implements java.io.Serializable {
     private final long clientId;
     private final String clientName;
     private volatile boolean ready;
+    private volatile boolean away;
     private volatile boolean submitted;
     private volatile boolean isMyTurn;
     private volatile int points;
     // User lists cross the network. Sync the actual card IDs separately to their owner.
     private transient List<Integer> hand = new ArrayList<>();
+
+    /** Return whether this connected user has stepped away from play. */
+    public boolean isAway() {
+        return away;
+    }
+
+    /**
+     * Store the accepted presence value for this connected user.
+     * @param away true while the user is away
+     */
+    public void setAway(boolean away) {
+        this.away = away;
+    }
 
     /** Read a safe copy for display or an owner-only sync.
      * @return the local hand, or an empty list after receiving a roster record

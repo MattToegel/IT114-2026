@@ -178,6 +178,7 @@ public enum Client {
                 .map(user -> {
                     User copy = new User(user.getClientId(), user.getClientName());
                     copy.setReady(user.isReady());
+                    copy.setAway(user.isAway());
                     copy.setSubmitted(user.isSubmitted());
                     copy.setMyTurn(user.isMyTurn());
                     copy.setPoints(user.getPoints());
@@ -383,6 +384,18 @@ public enum Client {
     }
 
     /**
+     * Send the value requested from the roster button. The server confirms the change.
+     * @param away true to go away, false to return
+     * @throws IOException if the request cannot be written
+     */
+    public void sendAway(boolean away) throws IOException {
+        BoolPayload payload = new BoolPayload();
+        payload.setPayloadType(PayloadType.AWAY);
+        payload.setValue(away);
+        sendToServer(payload);
+    }
+
+    /**
      * Send this client's RESET intent; GameServer checks participant eligibility.
      * Called by processClientCommand() for the matching slash command.
      * @throws IOException if the request cannot be written to the server
@@ -529,6 +542,9 @@ public enum Client {
             case PLAYER_READY_STATUS:
                 processPlayerReadyStatus((BoolPayload) payload);
                 break;
+            case PLAYER_AWAY_STATUS:
+                processPlayerAwayStatus((BoolPayload) payload);
+                break;
             case TURN_STATUS:
                 processTurnStatus((BoolPayload) payload);
                 break;
@@ -610,6 +626,18 @@ public enum Client {
             user.setReady(payload.getValue());
             LoggerUtil.INSTANCE.info(user.getDisplayName()
                     + (user.isReady() ? " ready" : " not ready"));
+            emitPlayers();
+        }
+    }
+
+    /**
+     * Apply the server's accepted Away status and refresh the views.
+     * @param payload the affected user ID and accepted status
+     */
+    private void processPlayerAwayStatus(BoolPayload payload) {
+        User user = knownUsers.get(payload.getClientId());
+        if (user != null) {
+            user.setAway(payload.getValue());
             emitPlayers();
         }
     }

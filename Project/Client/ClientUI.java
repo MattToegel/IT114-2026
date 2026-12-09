@@ -46,7 +46,8 @@ public final class ClientUI extends JPanel implements IConnectionEvents {
     private final UserDetailsView userDetailsView = new UserDetailsView(
             () -> screenLayout.show(screens, CONNECTION_CARD), this::connectFromFields);
     private final ChatView chatView = new ChatView(this::updateView, text -> enqueue(() -> send(() -> client.sendChat(text))));
-    private final UserListView users = new UserListView(this::updateView);
+    private final UserListView users = new UserListView(this::updateView,
+            away -> enqueue(() -> send(() -> client.sendAway(away))));
     private final GameEventsView events = new GameEventsView(this::updateView);
     private final GameView game = new GameView(this::updateView,
             () -> enqueue(() -> send(client::sendReady)),
@@ -215,7 +216,7 @@ public final class ClientUI extends JPanel implements IConnectionEvents {
                 frame.setTitle(connected ? WINDOW_TITLE + " - " + clientName : WINDOW_TITLE);
             }
             if (!connected) {
-                users.showPlayers(List.of());
+                users.showPlayers(Constants.DEFAULT_CLIENT_ID, List.of());
                 game.showPhase(Phase.INACTIVE);
                 chatView.clear();
                 events.clear();

@@ -194,6 +194,21 @@ public enum Server {
         }
     }
 
+    /**
+     * Forward this registered connection's Away intent under the server lock.
+     * @param sender the requesting connection
+     * @param away the requested participation status
+     */
+    protected synchronized void handleAway(ServerThread sender, boolean away) {
+        if (connectedClients.get(sender.getClientId()) == sender) {
+            try {
+                gameServer.handleAway(sender.getUser(), away);
+            } finally {
+                processDisconnectedBuffer();
+            }
+        }
+    }
+
     /** Forward a registered client's RESET request; GameServer decides eligibility. */
     protected synchronized void handleReset(ServerThread sender) {
         if (connectedClients.get(sender.getClientId()) == sender) {
